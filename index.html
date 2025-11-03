@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flappy Clone (HTML5)</title>
+  <style>
+    html,body { height:100%; margin:0; background:#87CEEB; }
+    #gameCanvas { display:block; margin:0 auto; background:#70c5ce; touch-action: manipulation; }
+    .overlay {
+      position:fixed; left:10px; top:10px; color:#fff; font-family:Arial; text-shadow:0 1px 2px rgba(0,0,0,.5);
+    }
+    .centerUI {
+      position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+      color:#fff; text-align:center; font-family:Arial; text-shadow:0 1px 2px rgba(0,0,0,.7);
+    }
+    button { font-size:18px; padding:8px 14px; border-radius:8px; border:none; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="overlay">Score: <span id="score">0</span></div>
+  <canvas id="gameCanvas" width="480" height="720"></canvas>
+
+  <div id="startScreen" class="centerUI">
+    <h1>Flappy Clone</h1>
+    <p>Tap / Click / Space to flap</p>
+    <button id="startBtn">Start Game</button>
+    <p style="font-size:12px;opacity:.9">Textures: assets/*.png (see instructions)</p>
+  </div>
+
+  <div id="gameOverScreen" class="centerUI" style="display:none">
+    <h2>Game Over</h2>
+    <p>Score: <span id="finalScore">0</span></p>
+    <button id="restartBtn">Restart</button>
+  </div>
+
+<script>
+/* =========================
+   Simple Flappy clone (Canvas)
+   Textures are loaded from assets/ (see instructions)
+   ========================= */
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+// Pixel-art option (disable smoothing if using pixel sprites)
+ctx.imageSmoothingEnabled = false;
+
+const W = canvas.width;
+const H = canvas.height;
+
+let scoreEl = document.getElementById('score');
+let startScreen = document.getElementById('startScreen');
+let startBtn = document.getElementById('startBtn');
+let gameOverScreen = document.getElementById('gameOverScreen');
+let restartBtn = document.getElementById('restartBtn');
+let finalScoreEl = document.getElementById('finalScore');
+
+let gameState = 'menu'; // menu, playing, over
+let score = 0;
+
+/* -------------------------
+   Assets (change filenames here)
+   Put these files into assets/ folder
+   bg.png, ground.png, bird.png, pipe_top.png, pipe_bottom.png
+   ------------------------- */
+const ASSETS = {
+  bg: 'assets/bg.png',
+  ground: 'assets/ground.png',
+  bird: 'assets/bird.png',
+  pipeTop: 'assets/pipe_top.png',
+  pipeBottom: 'assets/pipe_bottom.png'
+};
+
+let images = {};
+let assetsLoaded = 0;
+let assetCount = Object.keys(ASSETS).length;
+
+// load images
+for (let k in ASSETS) {
+  const img = new Image();
+  img.src = ASSETS[k];
+  img.onload = () => { assetsLoaded++; };
+  img.onerror = () => { console.warn('Failed to load', ASSETS[k]); assetsLoaded++; }; // fallback to colored shapes
+  images[k] = img;
+}
+
+/* -------------------------
+   Game objects
+   ------------------------- */
+const bird = {
+  x: 100, y: H/2, w: 34, h: 24, vy: 0, gravity: 0.45, flapStrength: -8, rotation: 0
+};
+
+const ground = {
+  x:0, y: H - 112, h:112, speed: 2
+};
+
+let pipes = [];
+const PIPE_GAP = 150;
+const PIPE_WIDTH = 80;
+const PIPE_INTERVAL = 1400; // ms
+let lastPipeTime = 0;
+
+/* -------------------------
+   Input
+   ------------------------- */
+function flap() {
+  if (gameState === 'menu') startGame();
+  if (gameState !== 'playing') return;
+  bird.vy = bird.flapStrength;
+  // small rotation
+  bird.rotation = -0.6;
+}
+window.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); flap(); } });
+canvas.addEventListener('click', flap);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); flap(); }, {passive:false});
+
+/* -------------------------
+   Game flow
+   ------------------------- */
+startBtn.onclick = startGame;
+restartBtn.onclick = restartGame;
+
+function startGame() {
+  startScreen.style.display = 'none';
+  gameOverScreen.style.display = 'none';
+  gameState = 'playing';
+  score = 0;
+  scoreEl.textContent = score;
+  bird.y = H/2; bird.vy = 0; bird.rotation = 0;
+  pipes = [];
+  lastPipeTime = performance.now();
+}
+
+function restartGame() {
+  startScreen.style.display = 'none';
+  gameOverScreen.style.display = 'none';
+  startGame();
+}
+
+/* -------------------------
+   Game loop
+   ------------------------- */
+let lastTime = performance.now();
+function loop(now) {
+  const dt = now - lastTime;
+  lastTime = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* -------------------------
+   Update
+   ------------------------- */
+function update(dt) {
+  if (gameState !== 'playing') return;
+
+  // Bird physics
+  bird.vy += bird.gravity;
+  bird.y += bird.vy;
+  // clamp rotation based on vy
+  bird.rotation += (Math.min(1, bird.vy/12) - bird.rotation) * 0.1;
+
+  // ground movement
+  ground.x = (ground.x - ground.speed) % W;
+
+  // spawn pipes
+  if (performance.now() - lastPipeTime > PIPE_INTERVAL) {
+    spawnPipe();
+    lastPipeTime = performance.now();
+  }
+
+  // move pipes
+  for (let i = 0; i < pipes.length; i++) {
+    pipes[i].x -= ground.speed;
+  }
+
+  // remove offscreen and score
+  for (let i = pipes.length-1; i >= 0; i--) {
+    if (pipes[i].x + PIPE_WIDTH < 0) pipes.splice(i,1);
+    // scoring: when pipe passes bird center and not scored
+    else if (!pipes[i].scored && pipes[i].x + PIPE_WIDTH < bird.x) {
+      pipes[i].scored = true;
+      if (pipes[i].isTop === false) { // only count once per pair (bottom piece flag)
+        score += 1;
+        scoreEl.textContent = score;
+      }
+    }
+  }
+
+  // collisions: bird with ground
+  if (bird.y + bird.h/2 >= ground.y) {
+    gameOver();
+  }
+
+  // collisions: bird with pipes
+  for (let p of pipes) {
+    const bx = bird.x, by = bird.y, bw = bird.w, bh = bird.h;
+    const px = p.x, py = p.y, pw = PIPE_WIDTH, ph = p.h;
+    if (rectIntersect(bx-bw/2, by-bh/2, bw, bh, px, py, pw, ph)) {
+      gameOver(); break;
+    }
+  }
+}
+
+/* -------------------------
+   Spawn pipe (pair)
+   ------------------------- */
+function spawnPipe() {
+  const centerY = 180 + Math.random() * (H - 400); // y for center of gap
+  const topH = centerY - PIPE_GAP/2;
+  const bottomY = centerY + PIPE_GAP/2;
+  const bottomH = H - ground.h - bottomY;
+
+  // top pipe piece
+  pipes.push({
+    x: W,
+    y: 0,
+    h: topH,
+    isTop: true,
+    scored: false
+  });
+  // bottom pipe piece
+  pipes.push({
+    x: W,
+    y: bottomY,
+    h: bottomH,
+    isTop: false,
+    scored: false
+  });
+}
+
+/* -------------------------
+   Collision helper
+   ------------------------- */
+function rectIntersect(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+/* -------------------------
+   Draw
+   ------------------------- */
+function draw() {
+  // background
+  if (images.bg && images.bg.complete && images.bg.naturalWidth) {
+    // tile bg to cover canvas
+    const img = images.bg;
+    // scale to canvas width keeping aspect ratio
+    ctx.drawImage(img, 0, 0, W, H - ground.h);
+  } else {
+    // fallback gradient sky
+    ctx.fillStyle = '#70c5ce';
+    ctx.fillRect(0,0,W,H - ground.h);
+  }
+
+  // pipes
+  for (let p of pipes) {
+    if (p.isTop) {
+      // top pipe image flip (use pipe_top)
+      if (images.pipeTop && images.pipeTop.complete && images.pipeTop.naturalWidth) {
+        // draw repeating pipe body if needed
+        // draw the top texture at pipe top
+        // we'll stretch the pipe image to the pipe height (simple)
+        ctx.drawImage(images.pipeTop, p.x, p.y, PIPE_WIDTH, p.h);
+      } else {
+        ctx.fillStyle = '#2ecc71';
+        ctx.fillRect(p.x, p.y, PIPE_WIDTH, p.h);
+      }
+    } else {
+      // bottom pipe
+      if (images.pipeBottom && images.pipeBottom.complete && images.pipeBottom.naturalWidth) {
+        ctx.drawImage(images.pipeBottom, p.x, p.y, PIPE_WIDTH, p.h);
+      } else {
+        ctx.fillStyle = '#2ecc71';
+        ctx.fillRect(p.x, p.y, PIPE_WIDTH, p.h);
+      }
+    }
+  }
+
+  // ground
+  if (images.ground && images.ground.complete && images.ground.naturalWidth) {
+    // draw two tiles for looping ground
+    const g = images.ground;
+    const gw = W; // stretch ground full width
+    ctx.drawImage(g, ground.x, ground.y, gw, ground.h);
+    ctx.drawImage(g, ground.x + gw, ground.y, gw, ground.h);
+  } else {
+    ctx.fillStyle = '#DEB887';
+    ctx.fillRect(0, ground.y, W, ground.h);
+  }
+
+  // bird (sprite or rectangle)
+  ctx.save();
+  ctx.translate(bird.x, bird.y);
+  ctx.rotate(bird.rotation);
+  if (images.bird && images.bird.complete && images.bird.naturalWidth) {
+    const bw = bird.w, bh = bird.h;
+    ctx.drawImage(images.bird, -bw/2, -bh/2, bw, bh);
+  } else {
+    ctx.fillStyle = '#FFD700';
+    ctx.fillRect(-bird.w/2, -bird.h/2, bird.w, bird.h);
+  }
+  ctx.restore();
+
+  // menu overlays
+  if (gameState === 'menu') {
+    // show a faint bird or instruction (we use DOM startScreen)
+  } else if (gameState === 'over') {
+    // gameOverScreen handled by DOM
+  }
+}
+
+/* -------------------------
+   Game over
+   ------------------------- */
+function gameOver() {
+  if (gameState !== 'playing') return;
+  gameState = 'over';
+  gameOverScreen.style.display = 'block';
+  finalScoreEl.textContent = score;
+  // show menu again after small delay? we show Game Over UI
+}
+
+/* -------------------------
+   Wait for assets or show fallback
+   ------------------------- */
+(function waitAssets(){
+  if (assetsLoaded < assetCount && assetsLoaded < assetCount + 20) {
+    // continue; assetsLoaded will eventually increment even on error
+  }
+  // No blocking; game can start even if assets missing (fallback shapes)
+})();
+
+</script>
+</body>
+</html>
